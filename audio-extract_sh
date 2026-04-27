@@ -1,0 +1,86 @@
+#!/bin/bash
+# 
+# extract audio from mp4 video tracks
+# give one file at prompt
+# after processing you will be asked if you want to process
+# any remaining video in same folder
+# all completed files source and destination will
+# moved to folders
+
+# Constant variable for audio extension
+AUDIO_M4A="m4a"
+AUDIO_MP3="mp3"
+
+yellow="\e[0;33m\e[1m"
+white="\e[0;97m"
+red="\e[0;91m"
+reset="\e[0m"
+
+process_file() {
+  local vid="$1"
+  local dir
+  dir="$(dirname "$vid")"
+
+  # Create output folders if they don't exist
+  mkdir -p "$dir/_m4as" "$dir/_mp3s" "$dir/_mp4sprocessed"
+
+  # Extract m4a
+  local out_m4a="$dir/_m4as/$(basename "${vid%.*}").$AUDIO_M4A"
+  echo -e "${yellow}output: $out_m4a${reset}"
+  ffmpeg -i "$vid" -vn -acodec copy "$out_m4a"
+  if [[ $? -eq 0 ]]; then
+    echo -e "${white}Audio extracted successfully to: $out_m4a${reset}"
+  else
+    echo -e "${red}Failed to extract m4a from $vid.${reset}"
+  fi
+
+  # Extract mp3
+  local out_mp3="$dir/_mp3s/$(basename "${vid%.*}").$AUDIO_MP3"
+  echo -e "${yellow}output: $out_mp3${reset}"
+  ffmpeg -i "$vid" -vn -acodec libmp3lame -b:a 192k "$out_mp3"
+  if [[ $? -eq 0 ]]; then
+    echo -e "${white}Audio extracted successfully to: $out_mp3${reset}"
+  else
+    echo -e "${red}Failed to extract mp3 from $vid.${reset}"
+  fi
+
+  # Move source video to processed folder
+  mv "$vid" "$dir/_mp4sprocessed/"
+  echo -e "${white}Moved source file to: $dir/_mp4sprocessed/$(basename "$vid")${reset}"
+}
+
+while true; do
+  # Prompt for input video file
+  echo -e "${yellow}Enter the full filespec of the video file (or press Enter to exit): "
+  read -p ": " input_video
+  echo -e ${reset}
+
+  # Check for null entry to terminate the script
+  if [[ -z "$input_video" ]]; then
+    echo "Exiting the script."
+    break
+  fi
+
+  # Check if file exists
+  if [[ ! -f "$input_video" ]]; then
+    echo -e "${yellow}File does not exist. Please try again.${reset}"
+    continue
+  fi
+
+  process_file "$input_video"
+
+  # Ask if user wants to process all files in the same directory
+  input_dir="$(dirname "$input_video")"
+  echo -e "${yellow}Process all video files in ${input_dir}? (y/n): ${reset}"
+  read -p ": " process_all
+  if [[ "$process_all" =~ ^[Yy]$ ]]; then
+    for vid in "$input_dir"/*.{mp4,mkv,avi,mov,webm,flv,wmv,ts}; do
+      [[ -f "$vid" ]] || continue
+      echo -e "${yellow}Processing: $vid${reset}"
+      process_file "$vid"
+    done
+    echo -e "${white}Batch processing complete.${reset}"
+    break
+  fi
+
+done
