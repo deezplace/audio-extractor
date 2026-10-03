@@ -1,15 +1,58 @@
 #!/bin/bash
-# 
+#
 # extract audio from mp4 video tracks
-# give one file at prompt
+# run with no arguments: offers to process everything in SRC_DIR
+# otherwise (or if declined) give one file at prompt
 # after processing you will be asked if you want to process
 # any remaining video in same folder
-# all completed files source and destination will
-# moved to folders
+# all completed files (source and extracted audio) are
+# moved to subfolders of OUT_BASE (default below)
 
 # Constant variable for audio extension
 AUDIO_M4A="m4a"
 AUDIO_MP3="mp3"
+
+# Base folder for all output (m4a, mp3, processed source videos)
+OUT_BASE="/home/dee/Downloads-yt/audioExtracted"
+
+# Default source folder offered when run with no arguments
+SRC_DIR="/home/dee/Downloads-yt/2extractAudio"
+
+VIDEO_EXTS=(mp4 mkv avi mov webm flv wmv ts)
+
+usage() {
+  cat <<EOH
+Usage: $(basename "$0") [-o DIR] [-h]
+
+Extract audio (m4a copy + 192k mp3) from video files.
+With no arguments, first offers to process every video in
+  $SRC_DIR  (default N)
+Otherwise prompts for a video file, then optionally processes
+every video in the same folder.
+
+Output goes into subfolders of the output base:
+  _m4as/                     extracted m4a audio
+  _mp3s/                     extracted mp3 audio
+  _opus-vorbis/              original Opus/Vorbis audio (copied, when the source has it)
+  _mp4-Originals-Processed/  source videos after processing
+  _mp4s-failedToProcess/     source videos where an extraction failed
+
+Options:
+  -o DIR      output base folder (default: $OUT_BASE)
+  -h, --help  show this help and exit
+EOH
+}
+
+no_args=$(( $# == 0 ))
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    -o) [[ -n "$2" ]] || { echo "-o needs a folder" >&2; exit 1; }
+        OUT_BASE="$2"; shift 2 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 1 ;;
+  esac
+done
 
 yellow="\e[0;33m\e[1m"
 white="\e[0;97m"
@@ -18,36 +61,97 @@ reset="\e[0m"
 
 process_file() {
   local vid="$1"
-  local dir
-  dir="$(dirname "$vid")"
+  local dir="$OUT_BASE"
+
+  local failed=0
 
   # Create output folders if they don't exist
-  mkdir -p "$dir/_m4as" "$dir/_mp3s" "$dir/_mp4sprocessed"
+  mkdir -p "$dir/_m4as" "$dir/_mp3s" "$dir/_mp4-Originals-Processed" "$dir/_mp4s-failedToProcess"
 
-  # Extract m4a
+  # Extract m4a: stream copy only works for codecs m4a can hold (AAC/ALAC);
+  # anything else (e.g. Opus/Vorbis from webm/mkv) is re-encoded to AAC
   local out_m4a="$dir/_m4as/$(basename "${vid%.*}").$AUDIO_M4A"
+  local codec
+  codec=$(ffprobe -v error -select_streams a:0 -show_entries stream=codec_name -of csv=p=0 "$vid")
+  local m4a_opts=(-acodec copy)
+  if [[ "$codec" != "aac" && "$codec" != "alac" ]]; then
+    echo -e "${yellow}Audio codec is '${codec:-unknown}', re-encoding to AAC${reset}"
+    m4a_opts=(-acodec aac -b:a 192k)
+  fi
   echo -e "${yellow}output: $out_m4a${reset}"
-  ffmpeg -i "$vid" -vn -acodec copy "$out_m4a"
-  if [[ $? -eq 0 ]]; then
+  if ffmpeg -nostdin -y -i "$vid" -vn "${m4a_opts[@]}" "$out_m4a"; then
     echo -e "${white}Audio extracted successfully to: $out_m4a${reset}"
   else
     echo -e "${red}Failed to extract m4a from $vid.${reset}"
+    rm -f "$out_m4a"
+    failed=1
+  fi
+
+  # Opus/Vorbis: also keep the original audio, stream-copied (no quality loss)
+  local orig_ext=""
+  case "$codec" in
+    opus)   orig_ext="opus" ;;
+    vorbis) orig_ext="ogg" ;;
+  esac
+  if [[ -n "$orig_ext" ]]; then
+    mkdir -p "$dir/_opus-vorbis"
+    local out_orig="$dir/_opus-vorbis/$(basename "${vid%.*}").$orig_ext"
+    echo -e "${yellow}output: $out_orig${reset}"
+    if ffmpeg -nostdin -y -i "$vid" -vn -acodec copy "$out_orig"; then
+      echo -e "${white}Audio extracted successfully to: $out_orig${reset}"
+    else
+      echo -e "${red}Failed to extract $codec from $vid.${reset}"
+      rm -f "$out_orig"
+      failed=1
+    fi
   fi
 
   # Extract mp3
   local out_mp3="$dir/_mp3s/$(basename "${vid%.*}").$AUDIO_MP3"
   echo -e "${yellow}output: $out_mp3${reset}"
-  ffmpeg -i "$vid" -vn -acodec libmp3lame -b:a 192k "$out_mp3"
-  if [[ $? -eq 0 ]]; then
+  if ffmpeg -nostdin -y -i "$vid" -vn -acodec libmp3lame -b:a 192k "$out_mp3"; then
     echo -e "${white}Audio extracted successfully to: $out_mp3${reset}"
   else
     echo -e "${red}Failed to extract mp3 from $vid.${reset}"
+    rm -f "$out_mp3"
+    failed=1
   fi
 
-  # Move source video to processed folder
-  mv "$vid" "$dir/_mp4sprocessed/"
-  echo -e "${white}Moved source file to: $dir/_mp4sprocessed/$(basename "$vid")${reset}"
+  # Move source video to processed (or failed) folder
+  local dest="$dir/_mp4-Originals-Processed"
+  (( failed )) && dest="$dir/_mp4s-failedToProcess"
+  mv "$vid" "$dest/"
+  echo -e "${white}Moved source file to: $dest/$(basename "$vid")${reset}"
 }
+
+# Process every video file in a folder
+process_dir() {
+  local d="$1" vid ext
+  for ext in "${VIDEO_EXTS[@]}"; do
+    for vid in "$d"/*."$ext"; do
+      [[ -f "$vid" ]] || continue
+      echo -e "${yellow}Processing: $vid${reset}"
+      process_file "$vid"
+    done
+  done
+  echo -e "${white}Batch processing complete.${reset}"
+}
+
+# No arguments: offer to process everything in SRC_DIR
+if (( no_args )) && [[ -d "$SRC_DIR" ]]; then
+  shopt -s nullglob
+  found=()
+  for ext in "${VIDEO_EXTS[@]}"; do found+=("$SRC_DIR"/*."$ext"); done
+  shopt -u nullglob
+  if (( ${#found[@]} > 0 )); then
+    echo -e "${yellow}Found ${#found[@]} video file(s) in ${SRC_DIR}${reset}"
+    read -p "Process all of them? (y/N): " answer
+    if [[ "$answer" =~ ^[Yy]$ ]]; then
+      process_dir "$SRC_DIR"
+      exit 0
+    fi
+  fi
+fi
 
 while true; do
   # Prompt for input video file
@@ -74,12 +178,7 @@ while true; do
   echo -e "${yellow}Process all video files in ${input_dir}? (y/n): ${reset}"
   read -p ": " process_all
   if [[ "$process_all" =~ ^[Yy]$ ]]; then
-    for vid in "$input_dir"/*.{mp4,mkv,avi,mov,webm,flv,wmv,ts}; do
-      [[ -f "$vid" ]] || continue
-      echo -e "${yellow}Processing: $vid${reset}"
-      process_file "$vid"
-    done
-    echo -e "${white}Batch processing complete.${reset}"
+    process_dir "$input_dir"
     break
   fi
 
