@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# extract audio from mp4 video tracks
+# extract audio from video files (mp4, webm, mkv, ...)
 # run with no arguments: offers to process everything in SRC_DIR
 # otherwise (or if declined) give one file at prompt
 # after processing you will be asked if you want to process
@@ -19,6 +19,9 @@ OUT_BASE="/home/dee/Downloads-yt/audioExtracted"
 SRC_DIR="/home/dee/Downloads-yt/2extractAudio"
 
 VIDEO_EXTS=(mp4 mkv avi mov webm flv wmv ts)
+
+# Match video extensions case-insensitively (e.g. .WEBM, .MP4)
+shopt -s nocaseglob
 
 usage() {
   cat <<EOH
@@ -146,7 +149,7 @@ if (( no_args )) && [[ -d "$SRC_DIR" ]]; then
   if (( ${#found[@]} > 0 )); then
     echo -e "${yellow}Found ${#found[@]} video file(s) in ${SRC_DIR}${reset}"
     read -p "Process all of them? (y/N): " answer
-    if [[ "$answer" =~ ^[Yy]$ ]]; then
+    if [[ "$answer" =~ ^[Yy]([Ee][Ss])?$ ]]; then
       process_dir "$SRC_DIR"
       exit 0
     fi
@@ -175,9 +178,9 @@ while true; do
 
   # Ask if user wants to process all files in the same directory
   input_dir="$(dirname "$input_video")"
-  echo -e "${yellow}Process all video files in ${input_dir}? (y/n): ${reset}"
+  echo -e "${yellow}Process all video files in ${input_dir}? (y/N): ${reset}"
   read -p ": " process_all
-  if [[ "$process_all" =~ ^[Yy]$ ]]; then
+  if [[ "$process_all" =~ ^[Yy]([Ee][Ss])?$ ]]; then
     process_dir "$input_dir"
     break
   fi
